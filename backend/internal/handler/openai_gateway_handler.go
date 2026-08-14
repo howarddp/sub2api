@@ -684,6 +684,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, account.GetMappedModel(reqModel), openAIForwardSucceededForScheduling(result), nil)
 		}
+		logOpenAIResponsesCacheObservation(
+			reqLog,
+			result,
+			account.Platform,
+			account.ID,
+			switchCount,
+			time.Since(requestStart).Milliseconds(),
+		)
 
 		// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
 		userAgent := c.GetHeader("User-Agent")
