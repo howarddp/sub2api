@@ -129,7 +129,20 @@ func TestLogOpenAIResponsesCacheObservation(t *testing.T) {
 				zap.Bool("stream", tt.wantStream),
 			)
 
-			logOpenAIResponsesCacheObservation(log, tt.result, service.PlatformOpenAI, 11, tt.switchCount, tt.latencyMs)
+			logOpenAIResponsesCacheObservation(log, tt.result, openAIResponsesCacheObservationContext{
+				Platform:          service.PlatformOpenAI,
+				AccountID:         11,
+				AccountName:       "oauth-luna-1",
+				AccountType:       string(service.AccountTypeOAuth),
+				SwitchCount:       tt.switchCount,
+				LatencyMs:         tt.latencyMs,
+				InboundEndpoint:   "/v1/responses",
+				UpstreamEndpoint:  "/v1/responses",
+				UpstreamTransport: string(service.OpenAIUpstreamTransportHTTPSSE),
+				Passthrough:       true,
+				SessionSource:     "body_prompt_cache_key",
+				SessionHash:       "7a9d2e9d7cfb0b11",
+			})
 
 			entries := logs.FilterMessage(openAIResponsesCacheObservationEvent).All()
 			require.Len(t, entries, 1)
@@ -140,6 +153,12 @@ func TestLogOpenAIResponsesCacheObservation(t *testing.T) {
 			require.Equal(t, tt.wantStream, fields["stream"])
 			require.Equal(t, service.PlatformOpenAI, fields["platform"])
 			require.EqualValues(t, 11, fields["account_id"])
+			require.Equal(t, "oauth-luna-1", fields["account_name"])
+			require.Equal(t, string(service.AccountTypeOAuth), fields["account_type"])
+			require.Equal(t, "/v1/responses", fields["upstream_endpoint"])
+			require.Equal(t, string(service.OpenAIUpstreamTransportHTTPSSE), fields["upstream_transport"])
+			require.Equal(t, "body_prompt_cache_key", fields["session_source"])
+			require.Equal(t, "7a9d2e9d7cfb0b11", fields["session_hash_sha256"])
 			require.Equal(t, tt.wantUpstreamModel, fields["upstream_model"])
 			require.EqualValues(t, tt.wantUncached, fields["uncached_tokens"])
 			require.InDelta(t, tt.wantRatio, fields["cache_hit_ratio"], 0.000001)
@@ -163,8 +182,8 @@ func TestLogOpenAIResponsesCacheObservationNilInputs(t *testing.T) {
 	log := zap.New(core)
 
 	require.NotPanics(t, func() {
-		logOpenAIResponsesCacheObservation(nil, &service.OpenAIForwardResult{}, service.PlatformOpenAI, 1, 0, 0)
-		logOpenAIResponsesCacheObservation(log, nil, service.PlatformOpenAI, 1, 0, 0)
+		logOpenAIResponsesCacheObservation(nil, &service.OpenAIForwardResult{}, openAIResponsesCacheObservationContext{})
+		logOpenAIResponsesCacheObservation(log, nil, openAIResponsesCacheObservationContext{})
 	})
 	require.Empty(t, logs.All())
 }

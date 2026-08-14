@@ -36,6 +36,15 @@ var explicitOpenAIHeaderSessionNames = []string{
 	codeBuddyConversationHeader,
 }
 
+var openAIHeaderSessionSources = map[string]string{
+	"session_id":                  "header_session_id",
+	"conversation_id":             "header_conversation_id",
+	openCodeSessionAffinityHeader: "header_x_session_affinity",
+	openCodeSessionIDHeader:       "header_x_session_id",
+	openCodeNativeSessionHeader:   "header_x_opencode_session",
+	codeBuddyConversationHeader:   "header_x_conversation_id",
+}
+
 // explicitOpenAIHeaderSessionID resolves stable conversation identifiers sent
 // by OpenAI-compatible clients. Keep this list limited to session-scoped
 // fields: request/message IDs rotate every turn and would defeat sticky routing
@@ -51,6 +60,33 @@ func explicitOpenAIHeaderSessionID(c *gin.Context) string {
 		}
 	}
 	return ""
+}
+
+// OpenAIRequestSessionSource reports which safe, enumerated request signal
+// produced the sticky-session hash. It deliberately returns no raw session
+// value and mirrors GenerateSessionHash priority.
+func OpenAIRequestSessionSource(c *gin.Context, body []byte) string {
+	if c == nil {
+		return "none"
+	}
+	for _, header := range explicitOpenAIHeaderSessionNames {
+		if strings.TrimSpace(c.GetHeader(header)) != "" {
+			return openAIHeaderSessionSources[header]
+		}
+	}
+	if isGrokRequestContext(c) && strings.TrimSpace(c.GetHeader(grokConversationIDHeader)) != "" {
+		return "header_x_grok_conv_id"
+	}
+	if len(body) > 0 && strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String()) != "" {
+		return "body_prompt_cache_key"
+	}
+	if isGrokRequestContext(c) && grokPreviousResponseSessionSeed(body) != "" {
+		return "body_previous_response_id"
+	}
+	if len(body) > 0 && deriveOpenAIContentSessionSeed(body) != "" {
+		return "content_fallback"
+	}
+	return "none"
 }
 
 // ExtractSessionID extracts the raw session ID from headers or body without hashing.

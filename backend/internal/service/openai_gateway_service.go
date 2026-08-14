@@ -227,6 +227,11 @@ type OpenAIUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
 	ImageOutputTokens        int `json:"image_output_tokens,omitempty"`
+	// Cache token states preserve the diagnostic distinction between an
+	// upstream field that is absent, explicitly zero, or positive. They are
+	// internal-only and do not change the public usage JSON contract.
+	CacheCreationInputTokensState OpenAICacheTokenState `json:"-"`
+	CacheReadInputTokensState     OpenAICacheTokenState `json:"-"`
 }
 
 // OpenAIForwardResult represents the result of forwarding
@@ -258,6 +263,10 @@ type OpenAIForwardResult struct {
 	ReasoningEffort *string
 	Stream          bool
 	OpenAIWSMode    bool
+	// CacheObservation contains only one-way hashes and presence flags derived
+	// from the final successful upstream HTTP request. It never stores raw
+	// request content, session identifiers, or credentials.
+	CacheObservation OpenAICacheForwardObservation
 	// UpstreamTerminalEvent is the normalized terminal event observed on an
 	// upstream Responses WebSocket turn. Empty preserves legacy/non-WS success.
 	UpstreamTerminalEvent string

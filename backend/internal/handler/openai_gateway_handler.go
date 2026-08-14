@@ -686,15 +686,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, account.GetMappedModel(reqModel), openAIForwardSucceededForScheduling(result), nil)
 		}
-		logOpenAIResponsesCacheObservation(
-			reqLog,
-			result,
-			account.Platform,
-			account.ID,
-			switchCount,
-			time.Since(requestStart).Milliseconds(),
-		)
-
 		// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
 		userAgent := c.GetHeader("User-Agent")
 		clientIP := ip.GetClientIP(c)
@@ -703,6 +694,20 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
 		quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 		sessionID := service.ExtractClientSessionID(c)
+		logOpenAIResponsesCacheObservation(reqLog, result, openAIResponsesCacheObservationContext{
+			Platform:          account.Platform,
+			AccountID:         account.ID,
+			AccountName:       account.Name,
+			AccountType:       string(account.Type),
+			SwitchCount:       switchCount,
+			LatencyMs:         time.Since(requestStart).Milliseconds(),
+			InboundEndpoint:   inboundEndpoint,
+			UpstreamEndpoint:  upstreamEndpoint,
+			UpstreamTransport: string(service.OpenAIUpstreamTransportHTTPSSE),
+			Passthrough:       account.IsOpenAIPassthroughEnabled(),
+			SessionSource:     service.OpenAIRequestSessionSource(c, sessionHashBody),
+			SessionHash:       service.HashOpenAICacheObservationValue(sessionHash),
+		})
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 		cyberBlocked := service.GetOpsCyberPolicy(c) != nil
