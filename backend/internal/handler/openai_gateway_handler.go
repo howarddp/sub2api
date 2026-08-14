@@ -860,6 +860,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
 		}
+		logOpenAIResponsesCacheObservation(
+			reqLog,
+			result,
+			account.Platform,
+			account.ID,
+			switchCount,
+			time.Since(requestStart).Milliseconds(),
+		)
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 		submitResponsesUsage(result)
