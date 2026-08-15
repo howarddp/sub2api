@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -43,6 +44,67 @@ func TestBuildOpenAICacheForwardObservationHashesSensitiveValues(t *testing.T) {
 	require.NotContains(t, diagnostic, "private-session")
 	require.NotContains(t, diagnostic, "private-conversation")
 	require.NotContains(t, diagnostic, "private user prompt")
+}
+
+func TestOpenAICachePrefixTrackerClassifiesFinalInputRelations(t *testing.T) {
+	svc := &OpenAIGatewayService{
+		openaiCachePrefixTracker: newOpenAICachePrefixTracker(16, time.Hour),
+	}
+	account := &Account{ID: 11}
+	headers := http.Header{
+		"session_id":      []string{"private-session"},
+		"conversation_id": []string{"private-conversation"},
+	}
+	firstBody := []byte(`{"model":"gpt-5.6-luna","instructions":"stable","prompt_cache_key":"cache-key","input":[{"role":"user","content":"alpha"}]}`)
+	appendedBody := []byte(`{"model":"gpt-5.6-luna","instructions":"stable","prompt_cache_key":"cache-key","input":[{"role":"user","content":"alpha"},{"role":"assistant","content":"beta"},{"role":"user","content":"gamma"}]}`)
+	mutatedBody := []byte(`{"model":"gpt-5.6-luna","instructions":"stable","prompt_cache_key":"cache-key","input":[{"role":"user","content":"changed"}]}`)
+
+	first := svc.beginOpenAICacheForwardObservation(nil, account, firstBody, "cache-key", headers, false, false)
+	svc.completeOpenAICacheForwardObservation(&first, &OpenAIUsage{InputTokens: 100, CacheReadInputTokens: 64})
+	require.Equal(t, OpenAICacheInputRelationInitial, first.InputRelation)
+	require.False(t, first.InputComparisonAvailable)
+	require.Equal(t, 1, first.InputItemCount)
+
+	rotatedHeaders := headers.Clone()
+	rotatedHeaders.Set("session_id", "rotated-session")
+	rotatedHeaders.Set("conversation_id", "rotated-conversation")
+	appended := svc.beginOpenAICacheForwardObservation(nil, account, appendedBody, "cache-key", rotatedHeaders, false, false)
+	svc.completeOpenAICacheForwardObservation(&appended, &OpenAIUsage{InputTokens: 140, CacheReadInputTokens: 96})
+	require.True(t, appended.InputComparisonAvailable)
+	require.Equal(t, OpenAICacheInputRelationAppendOnly, appended.InputRelation)
+	require.Equal(t, 3, appended.InputItemCount)
+	require.Equal(t, 1, appended.PreviousInputItemCount)
+	require.Equal(t, 1, appended.CommonPrefixItemCount)
+	require.Equal(t, 2, appended.AppendedInputItemCount)
+	require.Equal(t, 100, appended.PreviousInputTokens)
+	require.Equal(t, 64, appended.PreviousCachedTokens)
+
+	truncated := svc.beginOpenAICacheForwardObservation(nil, account, firstBody, "cache-key", headers, false, false)
+	svc.completeOpenAICacheForwardObservation(&truncated, &OpenAIUsage{InputTokens: 100})
+	require.True(t, truncated.InputComparisonAvailable)
+	require.Equal(t, OpenAICacheInputRelationTruncated, truncated.InputRelation)
+	require.Equal(t, 1, truncated.CommonPrefixItemCount)
+
+	mutated := svc.beginOpenAICacheForwardObservation(nil, account, mutatedBody, "cache-key", headers, false, false)
+	svc.completeOpenAICacheForwardObservation(&mutated, &OpenAIUsage{InputTokens: 100})
+	require.True(t, mutated.InputComparisonAvailable)
+	require.Equal(t, OpenAICacheInputRelationMutated, mutated.InputRelation)
+	require.Zero(t, mutated.CommonPrefixItemCount)
+}
+
+func TestOpenAICacheForwardObservationReportsStrippedInboundFields(t *testing.T) {
+	svc := &OpenAIGatewayService{
+		openaiCachePrefixTracker: newOpenAICachePrefixTracker(16, time.Hour),
+	}
+	account := &Account{ID: 11}
+	body := []byte(`{"model":"gpt-5.6-luna","prompt_cache_key":"cache-key","prompt_cache_options":{"scope":"memory"},"input":"hello"}`)
+	headers := http.Header{"session_id": []string{"session"}}
+
+	got := svc.beginOpenAICacheForwardObservation(nil, account, body, "cache-key", headers, true, true)
+	require.Equal(t, "stripped", got.PromptCacheRetentionAction)
+	require.Equal(t, "forwarded", got.PromptCacheOptionsAction)
+	require.False(t, got.PromptCacheRetentionPresent)
+	require.True(t, got.PromptCacheOptionsPresent)
 }
 
 func TestOpenAIUsageCacheTokenStates(t *testing.T) {

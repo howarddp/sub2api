@@ -36,6 +36,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	reasoningEffort *string,
 	reqStream bool,
 	startTime time.Time,
+	inboundPromptCacheRetentionPresent bool,
+	inboundPromptCacheOptionsPresent bool,
 ) (*OpenAIForwardResult, error) {
 	upstreamPassthroughModel := ""
 	if isOpenAIResponsesCompactPath(c) {
@@ -192,20 +194,29 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 
 	agentTaskRecoveryTried := false
+	upstreamAttemptCount := 0
+	var upstreamRetryReasons []string
 	var resp *http.Response
 	var cacheObservation OpenAICacheForwardObservation
 	for {
+		upstreamAttemptCount++
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 		upstreamReq, buildErr := s.buildUpstreamRequestOpenAIPassthrough(upstreamCtx, c, account, body, token)
 		releaseUpstreamCtx()
 		if buildErr != nil {
 			return nil, buildErr
 		}
-		cacheObservation = buildOpenAICacheForwardObservation(
+		cacheObservation = s.beginOpenAICacheForwardObservation(
+			c,
+			account,
 			body,
 			strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String()),
 			upstreamReq.Header,
+			inboundPromptCacheRetentionPresent,
+			inboundPromptCacheOptionsPresent,
 		)
+		cacheObservation.UpstreamAttemptCount = upstreamAttemptCount
+		cacheObservation.UpstreamRetryReasons = append([]string(nil), upstreamRetryReasons...)
 
 		upstreamStart := time.Now()
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
@@ -230,6 +241,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			if recoveryErr := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); recoveryErr != nil {
 				return nil, fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
 			}
+			upstreamRetryReasons = appendOpenAICacheObservationReason(upstreamRetryReasons, "agent_task_recovery")
 			continue
 		}
 
@@ -282,6 +294,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	if usage == nil {
 		usage = &OpenAIUsage{}
 	}
+	s.completeOpenAICacheForwardObservation(&cacheObservation, usage)
 
 	forwardResult := &OpenAIForwardResult{
 		RequestID:                     resp.Header.Get("x-request-id"),

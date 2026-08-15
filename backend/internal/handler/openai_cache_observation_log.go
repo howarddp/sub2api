@@ -8,18 +8,19 @@ import (
 const openAIResponsesCacheObservationEvent = "openai.cache_observation"
 
 type openAIResponsesCacheObservationContext struct {
-	Platform          string
-	AccountID         int64
-	AccountName       string
-	AccountType       string
-	SwitchCount       int
-	LatencyMs         int64
-	InboundEndpoint   string
-	UpstreamEndpoint  string
-	UpstreamTransport string
-	Passthrough       bool
-	SessionSource     string
-	SessionHash       string
+	Platform           string
+	AccountID          int64
+	AccountName        string
+	AccountType        string
+	SwitchCount        int
+	SameAccountRetries int
+	LatencyMs          int64
+	InboundEndpoint    string
+	UpstreamEndpoint   string
+	UpstreamTransport  string
+	Passthrough        bool
+	SessionSource      string
+	SessionHash        string
 }
 
 // logOpenAIResponsesCacheObservation emits one safe, request-scoped cache
@@ -63,6 +64,10 @@ func logOpenAIResponsesCacheObservation(
 		cacheCreationState = service.OpenAICacheTokenStateUnknown
 	}
 	forward := result.CacheObservation
+	inputRelation := forward.InputRelation
+	if inputRelation == "" {
+		inputRelation = service.OpenAICacheInputRelationUnknown
+	}
 
 	log.Info(openAIResponsesCacheObservationEvent,
 		zap.String("platform", ctx.Platform),
@@ -79,6 +84,7 @@ func logOpenAIResponsesCacheObservation(
 		zap.String("upstream_response_model", result.UpstreamResponseModel),
 		zap.Bool("upstream_response_model_conflict", result.UpstreamResponseModelConflict),
 		zap.String("upstream_request_id", result.RequestID),
+		zap.String("upstream_response_id_sha256", service.HashOpenAICacheObservationValue(result.ResponseID)),
 		zap.Int("input_tokens", inputTokens),
 		zap.Int("output_tokens", usage.OutputTokens),
 		zap.Int("cached_tokens", cachedTokens),
@@ -90,6 +96,7 @@ func logOpenAIResponsesCacheObservation(
 		zap.Int64("latency_ms", max(ctx.LatencyMs, int64(0))),
 		zap.Int64("upstream_duration_ms", max(result.Duration.Milliseconds(), int64(0))),
 		zap.Int("switch_count", max(ctx.SwitchCount, 0)),
+		zap.Int("same_account_retry_count", max(ctx.SameAccountRetries, 0)),
 		zap.Bool("usage_available", usageAvailable),
 		zap.Bool("usage_inconsistent", usageInconsistent),
 		zap.Bool("forward_observation_available", forward.Available),
@@ -102,5 +109,18 @@ func logOpenAIResponsesCacheObservation(
 		zap.Bool("prompt_cache_retention_present", forward.PromptCacheRetentionPresent),
 		zap.Bool("prompt_cache_options_present", forward.PromptCacheOptionsPresent),
 		zap.Bool("previous_response_id_present", forward.PreviousResponseIDPresent),
+		zap.String("prompt_cache_retention_action", forward.PromptCacheRetentionAction),
+		zap.String("prompt_cache_options_action", forward.PromptCacheOptionsAction),
+		zap.Bool("input_comparison_available", forward.InputComparisonAvailable),
+		zap.String("input_relation", inputRelation),
+		zap.Int("input_item_count", max(forward.InputItemCount, 0)),
+		zap.Int("previous_input_item_count", max(forward.PreviousInputItemCount, 0)),
+		zap.Int("common_prefix_item_count", max(forward.CommonPrefixItemCount, 0)),
+		zap.Int("appended_input_item_count", max(forward.AppendedInputItemCount, 0)),
+		zap.Int("previous_input_tokens", max(forward.PreviousInputTokens, 0)),
+		zap.Int("previous_cached_tokens", max(forward.PreviousCachedTokens, 0)),
+		zap.Int("upstream_attempt_count", max(forward.UpstreamAttemptCount, 0)),
+		zap.Strings("upstream_retry_reasons", forward.UpstreamRetryReasons),
+		zap.Strings("request_mutation_reasons", forward.RequestMutationReasons),
 	)
 }
