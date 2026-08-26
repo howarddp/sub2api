@@ -3,6 +3,7 @@
 package handler
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -30,9 +31,22 @@ func TestLogOpenAIResponsesCacheObservation(t *testing.T) {
 			name: "non-stream cache hit",
 			result: &service.OpenAIForwardResult{
 				RequestID:     "upstream-request-1",
+				ResponseID:    "private-response-id",
 				UpstreamModel: "gpt-5.6-luna",
 				Stream:        false,
-				Duration:      1200 * time.Millisecond,
+				CacheObservation: service.OpenAICacheForwardObservation{
+					InputComparisonAvailable: true,
+					InputRelation:            service.OpenAICacheInputRelationAppendOnly,
+					InputItemCount:           4,
+					PreviousInputItemCount:   2,
+					CommonPrefixItemCount:    2,
+					AppendedInputItemCount:   2,
+					PreviousInputTokens:      100,
+					PreviousCachedTokens:     64,
+					UpstreamAttemptCount:     2,
+					UpstreamRetryReasons:     []string{"agent_task_recovery"},
+				},
+				Duration: 1200 * time.Millisecond,
 				Usage: service.OpenAIUsage{
 					InputTokens:          4394,
 					OutputTokens:         8,
@@ -129,7 +143,21 @@ func TestLogOpenAIResponsesCacheObservation(t *testing.T) {
 				zap.Bool("stream", tt.wantStream),
 			)
 
-			logOpenAIResponsesCacheObservation(log, tt.result, service.PlatformOpenAI, 11, tt.switchCount, tt.latencyMs)
+			logOpenAIResponsesCacheObservation(log, tt.result, openAIResponsesCacheObservationContext{
+				Platform:           service.PlatformOpenAI,
+				AccountID:          11,
+				AccountName:        "oauth-luna-1",
+				AccountType:        string(service.AccountTypeOAuth),
+				SwitchCount:        tt.switchCount,
+				SameAccountRetries: 2,
+				LatencyMs:          tt.latencyMs,
+				InboundEndpoint:    "/v1/responses",
+				UpstreamEndpoint:   "/v1/responses",
+				UpstreamTransport:  string(service.OpenAIUpstreamTransportHTTPSSE),
+				Passthrough:        true,
+				SessionSource:      "body_prompt_cache_key",
+				SessionHash:        "7a9d2e9d7cfb0b11",
+			})
 
 			entries := logs.FilterMessage(openAIResponsesCacheObservationEvent).All()
 			require.Len(t, entries, 1)
@@ -140,6 +168,12 @@ func TestLogOpenAIResponsesCacheObservation(t *testing.T) {
 			require.Equal(t, tt.wantStream, fields["stream"])
 			require.Equal(t, service.PlatformOpenAI, fields["platform"])
 			require.EqualValues(t, 11, fields["account_id"])
+			require.Equal(t, "oauth-luna-1", fields["account_name"])
+			require.Equal(t, string(service.AccountTypeOAuth), fields["account_type"])
+			require.Equal(t, "/v1/responses", fields["upstream_endpoint"])
+			require.Equal(t, string(service.OpenAIUpstreamTransportHTTPSSE), fields["upstream_transport"])
+			require.Equal(t, "body_prompt_cache_key", fields["session_source"])
+			require.Equal(t, "7a9d2e9d7cfb0b11", fields["session_hash_sha256"])
 			require.Equal(t, tt.wantUpstreamModel, fields["upstream_model"])
 			require.EqualValues(t, tt.wantUncached, fields["uncached_tokens"])
 			require.InDelta(t, tt.wantRatio, fields["cache_hit_ratio"], 0.000001)
@@ -148,12 +182,20 @@ func TestLogOpenAIResponsesCacheObservation(t *testing.T) {
 			require.GreaterOrEqual(t, fields["latency_ms"], int64(0))
 			require.GreaterOrEqual(t, fields["upstream_duration_ms"], int64(0))
 			require.GreaterOrEqual(t, fields["switch_count"], int64(0))
+			require.EqualValues(t, 2, fields["same_account_retry_count"])
+			if tt.name == "non-stream cache hit" {
+				require.Equal(t, service.HashOpenAICacheObservationValue("private-response-id"), fields["upstream_response_id_sha256"])
+				require.Equal(t, service.OpenAICacheInputRelationAppendOnly, fields["input_relation"])
+				require.EqualValues(t, 2, fields["common_prefix_item_count"])
+				require.EqualValues(t, 2, fields["upstream_attempt_count"])
+			}
 			require.NotContains(t, fields, "prompt")
 			require.NotContains(t, fields, "request_body")
 			require.NotContains(t, fields, "response_body")
 			require.NotContains(t, fields, "api_key")
 			require.NotContains(t, fields, "access_token")
 			require.NotContains(t, fields, "refresh_token")
+			require.NotContains(t, fmt.Sprint(fields), "private-response-id")
 		})
 	}
 }
@@ -163,8 +205,8 @@ func TestLogOpenAIResponsesCacheObservationNilInputs(t *testing.T) {
 	log := zap.New(core)
 
 	require.NotPanics(t, func() {
-		logOpenAIResponsesCacheObservation(nil, &service.OpenAIForwardResult{}, service.PlatformOpenAI, 1, 0, 0)
-		logOpenAIResponsesCacheObservation(log, nil, service.PlatformOpenAI, 1, 0, 0)
+		logOpenAIResponsesCacheObservation(nil, &service.OpenAIForwardResult{}, openAIResponsesCacheObservationContext{})
+		logOpenAIResponsesCacheObservation(log, nil, openAIResponsesCacheObservationContext{})
 	})
 	require.Empty(t, logs.All())
 }

@@ -28,6 +28,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return nil, err
 	}
 	startTime := time.Now()
+	inboundPromptCacheRetentionPresent := gjson.GetBytes(body, "prompt_cache_retention").Exists()
+	inboundPromptCacheOptionsPresent := gjson.GetBytes(body, "prompt_cache_options").Exists()
 	// 固定渠道映射后的请求级 canonical body；账号 normalize/strip 不得改写跨 failover hint。
 	canonicalImageIntentBody := body
 
@@ -252,6 +254,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			reasoningEffort,
 			reqStream,
 			startTime,
+			inboundPromptCacheRetentionPresent,
+			inboundPromptCacheOptionsPresent,
 		)
 	}
 
@@ -936,7 +940,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	compactModelFallbackRetried := false
 	agentTaskRecoveryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
+	upstreamAttemptCount := 0
+	var upstreamRetryReasons []string
+	var requestMutationReasons []string
+	var cacheObservation OpenAICacheForwardObservation
 	for {
+		upstreamAttemptCount++
 		// Build upstream request
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 		var headerGuard *openAIFirstOutputHeaderGuard
@@ -955,6 +964,18 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			return nil, err
 		}
+		cacheObservation = s.beginOpenAICacheForwardObservation(
+			c,
+			account,
+			body,
+			promptCacheKey,
+			upstreamReq.Header,
+			inboundPromptCacheRetentionPresent,
+			inboundPromptCacheOptionsPresent,
+		)
+		cacheObservation.UpstreamAttemptCount = upstreamAttemptCount
+		cacheObservation.UpstreamRetryReasons = append([]string(nil), upstreamRetryReasons...)
+		cacheObservation.RequestMutationReasons = append([]string(nil), requestMutationReasons...)
 
 		// Get proxy URL
 		proxyURL := ""
@@ -1007,6 +1028,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
 					return nil, fmt.Errorf("agent identity task recovery failed: %w", err)
 				}
+				upstreamRetryReasons = appendOpenAICacheObservationReason(upstreamRetryReasons, "agent_task_recovery")
 				continue
 			}
 			respBody = s.redactAgentIdentitySensitiveBody(ctx, account, respBody)
@@ -1023,6 +1045,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					}
 					httpInvalidEncryptedContentRetryTried = true
 					rejectedFieldRetryState.remember(body)
+					upstreamRetryReasons = appendOpenAICacheObservationReason(upstreamRetryReasons, "invalid_encrypted_content")
+					requestMutationReasons = appendOpenAICacheObservationReason(requestMutationReasons, "invalid_encrypted_content")
 					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request once after invalid_encrypted_content (account: %s)", account.Name)
 					continue
 				}
@@ -1034,6 +1058,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				body = retryBody
 				requestView = newOpenAIRequestView(body)
 				reqBody = nil
+				normalizedReason := normalizeOpenAICacheRejectedFieldReason(reason)
+				upstreamRetryReasons = appendOpenAICacheObservationReason(upstreamRetryReasons, normalizedReason)
+				requestMutationReasons = appendOpenAICacheObservationReason(requestMutationReasons, normalizedReason)
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request after %s (account: %s)", reason, account.Name)
 				continue
 			}
@@ -1048,6 +1075,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				upstreamModel = fallbackModel
 				compactModelFallbackRetried = true
 				SetOpsUpstreamModel(c, fallbackModel)
+				upstreamRetryReasons = appendOpenAICacheObservationReason(upstreamRetryReasons, "compact_fallback_retry")
+				requestMutationReasons = appendOpenAICacheObservationReason(requestMutationReasons, "compact_fallback_retry")
 				logger.LegacyPrintf(
 					"service.openai_gateway",
 					"[OpenAI] Retrying explicit compact request once with fallback model (account: %s, from: %s, to: %s, upstream_code: %s)",
@@ -1192,6 +1221,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if usage == nil {
 			usage = &OpenAIUsage{}
 		}
+		s.completeOpenAICacheForwardObservation(&cacheObservation, usage)
 
 		forwardResult := &OpenAIForwardResult{
 			RequestID:                     resp.Header.Get("x-request-id"),
@@ -1207,6 +1237,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			ReasoningEffort:               reasoningEffort,
 			Stream:                        reqStream,
 			OpenAIWSMode:                  false,
+			CacheObservation:              cacheObservation,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 		}

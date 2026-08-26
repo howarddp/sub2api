@@ -134,6 +134,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	reasoningEffort *string,
 	reqStream bool,
 	startTime time.Time,
+	inboundPromptCacheRetentionPresent bool,
+	inboundPromptCacheOptionsPresent bool,
 ) (*OpenAIForwardResult, error) {
 	requestedModel := reqModel
 	upstreamPassthroughModel := ""
@@ -354,13 +356,17 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
+	upstreamAttemptCount := 0
+	var upstreamRetryReasons []string
 	var resp *http.Response
 	var usage *OpenAIUsage
 	var firstTokenMs *int
 	responseID := ""
 	imageCount := 0
 	var imageOutputSizes []string
+	var cacheObservation OpenAICacheForwardObservation
 	for {
+		upstreamAttemptCount++
 		actualModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 		if actualModel == "" {
 			actualModel = reqModel
@@ -372,6 +378,17 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if buildErr != nil {
 			return nil, buildErr
 		}
+		cacheObservation = s.beginOpenAICacheForwardObservation(
+			c,
+			account,
+			body,
+			strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String()),
+			upstreamReq.Header,
+			inboundPromptCacheRetentionPresent,
+			inboundPromptCacheOptionsPresent,
+		)
+		cacheObservation.UpstreamAttemptCount = upstreamAttemptCount
+		cacheObservation.UpstreamRetryReasons = append([]string(nil), upstreamRetryReasons...)
 
 		upstreamStart := time.Now()
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
@@ -391,6 +408,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
 				body = retryBody
+				upstreamRetryReasons = appendOpenAICacheObservationReason(upstreamRetryReasons, normalizeOpenAICacheRejectedFieldReason(reason))
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request after %s (account: %s)", reason, account.Name)
 				continue
 			}
@@ -400,6 +418,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				if recoveryErr := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); recoveryErr != nil {
 					return nil, fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
 				}
+				upstreamRetryReasons = appendOpenAICacheObservationReason(upstreamRetryReasons, "agent_task_recovery")
 				continue
 			}
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(probeBody)))
@@ -516,6 +535,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	if usage == nil {
 		usage = &OpenAIUsage{}
 	}
+	s.completeOpenAICacheForwardObservation(&cacheObservation, usage)
 
 	forwardResult := &OpenAIForwardResult{
 		RequestID:                     resp.Header.Get("x-request-id"),
@@ -530,6 +550,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		ReasoningEffort:               reasoningEffort,
 		Stream:                        reqStream,
 		OpenAIWSMode:                  false,
+		CacheObservation:              cacheObservation,
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 	}

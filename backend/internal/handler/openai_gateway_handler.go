@@ -860,14 +860,23 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
 		}
-		logOpenAIResponsesCacheObservation(
-			reqLog,
-			result,
-			account.Platform,
-			account.ID,
-			switchCount,
-			time.Since(requestStart).Milliseconds(),
-		)
+		upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
+		inboundEndpoint := GetInboundEndpoint(c)
+		logOpenAIResponsesCacheObservation(reqLog, result, openAIResponsesCacheObservationContext{
+			Platform:           account.Platform,
+			AccountID:          account.ID,
+			AccountName:        account.Name,
+			AccountType:        string(account.Type),
+			SwitchCount:        switchCount,
+			SameAccountRetries: sameAccountRetryCount[account.ID],
+			LatencyMs:          time.Since(requestStart).Milliseconds(),
+			InboundEndpoint:    inboundEndpoint,
+			UpstreamEndpoint:   upstreamEndpoint,
+			UpstreamTransport:  string(service.OpenAIUpstreamTransportHTTPSSE),
+			Passthrough:        account.IsOpenAIPassthroughEnabled(),
+			SessionSource:      service.OpenAIRequestSessionSource(c, sessionHashBody),
+			SessionHash:        service.HashOpenAICacheObservationValue(sessionHash),
+		})
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 		submitResponsesUsage(result)

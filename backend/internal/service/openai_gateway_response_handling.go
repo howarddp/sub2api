@@ -1242,6 +1242,12 @@ func mergeOpenAIUsageNonZero(dst *OpenAIUsage, src OpenAIUsage) {
 	if src.ImageOutputTokens > 0 {
 		dst.ImageOutputTokens = src.ImageOutputTokens
 	}
+	if src.CacheCreationInputTokensState != "" {
+		dst.CacheCreationInputTokensState = src.CacheCreationInputTokensState
+	}
+	if src.CacheReadInputTokensState != "" {
+		dst.CacheReadInputTokensState = src.CacheReadInputTokensState
+	}
 }
 
 func openAIUsageHasTokens(usage *OpenAIUsage) bool {
@@ -1495,8 +1501,8 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 			inputTokens, outputTokens, value.Get("total_tokens").Int(), int64(reasoningTokens),
 		)
 	}
-	cacheReadTokens := openAICacheReadTokensFromUsage(value)
-	cacheCreationTokens := openAICacheCreationTokensFromUsage(value)
+	cacheReadTokens, cacheReadState := openAICacheReadTokensWithStateFromUsage(value)
+	cacheCreationTokens, cacheCreationState := openAICacheCreationTokensWithStateFromUsage(value)
 	imageOutputTokens := value.Get("output_tokens_details.image_tokens").Int()
 	if imageOutputTokens == 0 {
 		imageOutputTokens = value.Get("completion_tokens_details.image_tokens").Int()
@@ -1509,26 +1515,33 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		value.Get("prompt_tokens_details.image_tokens"),
 	)
 	return OpenAIUsage{
-		InputTokens:              int(inputTokens),
-		ImageInputTokens:         imageInputTokens,
-		OutputTokens:             int(outputTokens),
-		CacheCreationInputTokens: cacheCreationTokens,
-		CacheReadInputTokens:     cacheReadTokens,
-		ImageOutputTokens:        int(imageOutputTokens),
+		InputTokens:                   int(inputTokens),
+		ImageInputTokens:              imageInputTokens,
+		OutputTokens:                  int(outputTokens),
+		CacheCreationInputTokens:      cacheCreationTokens,
+		CacheReadInputTokens:          cacheReadTokens,
+		ImageOutputTokens:             int(imageOutputTokens),
+		CacheCreationInputTokensState: cacheCreationState,
+		CacheReadInputTokensState:     cacheReadState,
 	}, true
 }
 
 func openAICacheReadTokensFromUsage(value gjson.Result) int {
+	tokens, _ := openAICacheReadTokensWithStateFromUsage(value)
+	return tokens
+}
+
+func openAICacheReadTokensWithStateFromUsage(value gjson.Result) (int, OpenAICacheTokenState) {
 	for _, nested := range []gjson.Result{
 		value.Get("input_tokens_details.cached_tokens"),
 		value.Get("prompt_tokens_details.cached_tokens"),
 	} {
 		if nested.Exists() {
-			return max(int(nested.Int()), 0)
+			return cacheTokensAndState(nested)
 		}
 	}
 
-	return firstPositiveGJSONInt(
+	return firstPositiveCacheTokensAndState(
 		value.Get("cache_read_input_tokens"),
 		value.Get("cache_read_tokens"),
 		value.Get("cached_tokens"),
@@ -1536,6 +1549,11 @@ func openAICacheReadTokensFromUsage(value gjson.Result) int {
 }
 
 func openAICacheCreationTokensFromUsage(value gjson.Result) int {
+	tokens, _ := openAICacheCreationTokensWithStateFromUsage(value)
+	return tokens
+}
+
+func openAICacheCreationTokensWithStateFromUsage(value gjson.Result) (int, OpenAICacheTokenState) {
 	for _, nested := range []gjson.Result{
 		value.Get("input_tokens_details.cache_write_tokens"),
 		value.Get("prompt_tokens_details.cache_write_tokens"),
@@ -1543,16 +1561,41 @@ func openAICacheCreationTokensFromUsage(value gjson.Result) int {
 		value.Get("prompt_tokens_details.cache_creation_tokens"),
 	} {
 		if nested.Exists() {
-			return max(int(nested.Int()), 0)
+			return cacheTokensAndState(nested)
 		}
 	}
 
-	return firstPositiveGJSONInt(
+	return firstPositiveCacheTokensAndState(
 		value.Get("cache_write_tokens"),
 		value.Get("cache_creation_input_tokens"),
 		value.Get("cache_write_input_tokens"),
 		value.Get("cache_creation_tokens"),
 	)
+}
+
+func firstPositiveCacheTokensAndState(values ...gjson.Result) (int, OpenAICacheTokenState) {
+	present := false
+	for _, value := range values {
+		if !value.Exists() {
+			continue
+		}
+		present = true
+		if tokens := max(int(value.Int()), 0); tokens > 0 {
+			return tokens, OpenAICacheTokenStatePositive
+		}
+	}
+	if present {
+		return 0, OpenAICacheTokenStateZero
+	}
+	return 0, OpenAICacheTokenStateAbsent
+}
+
+func cacheTokensAndState(value gjson.Result) (int, OpenAICacheTokenState) {
+	tokens := max(int(value.Int()), 0)
+	if tokens > 0 {
+		return tokens, OpenAICacheTokenStatePositive
+	}
+	return 0, OpenAICacheTokenStateZero
 }
 
 func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, originalModel, mappedModel string) (*openaiNonStreamingResult, error) {
