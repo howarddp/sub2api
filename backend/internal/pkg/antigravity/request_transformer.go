@@ -748,27 +748,33 @@ func buildTools(tools []ClaudeTool) []GeminiToolDeclaration {
 		var description string
 		var inputSchema map[string]any
 
-		// 检查是否为 custom 类型工具 (MCP)
-		if tool.Type == "custom" {
-			if tool.Custom == nil || tool.Custom.InputSchema == nil {
-				log.Printf("[Warning] Skipping invalid custom tool '%s': missing custom spec or input_schema", tool.Name)
-				continue
-			}
+		// custom 工具优先使用嵌套规格；LiteLLM 也可能将 custom 字段展开到顶层。
+		if tool.Type == "custom" && tool.Custom != nil && tool.Custom.InputSchema != nil {
 			description = tool.Custom.Description
 			inputSchema = tool.Custom.InputSchema
-
 		} else {
-			// 标准格式: 从顶层字段获取
+			// 标准格式及展开后的 custom 格式：从顶层字段获取。
 			description = tool.Description
 			inputSchema = tool.InputSchema
 		}
-
+		if inputSchema == nil {
+			if tool.Type == "custom" {
+				log.Printf("[Warning] Skipping invalid custom tool '%s': missing input_schema", tool.Name)
+				continue
+			}
+			// 保留标准工具原有的无参数兼容行为。
+			inputSchema = map[string]any{}
+		}
 		// 清理 JSON Schema
 		// 1. 深度清理 [undefined] 值
+		emptySchema := len(inputSchema) == 0
 		DeepCleanUndefined(inputSchema)
 		// 2. 转换为符合 Gemini v1internal 的 schema
-		params := CleanJSONSchema(inputSchema)
-		// 为 nil schema 提供默认值
+		var params map[string]any
+		if !emptySchema {
+			params = CleanJSONSchema(inputSchema)
+		}
+		// 为 nil 或空 schema 提供安全的 object 默认值
 		if params == nil {
 			params = map[string]any{
 				"type":       "object", // lowercase type

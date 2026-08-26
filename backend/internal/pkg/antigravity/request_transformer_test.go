@@ -263,6 +263,44 @@ func TestBuildTools_CustomTypeTools(t *testing.T) {
 	}
 }
 
+func TestBuildTools_CustomTopLevelLiteLLMCompatibility(t *testing.T) {
+	const liteLLMTool = `{"type":"custom","name":"top_level_tool","description":"top-level description","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}`
+
+	var tool ClaudeTool
+	require.NoError(t, json.Unmarshal([]byte(liteLLMTool), &tool))
+	result := buildTools([]ClaudeTool{tool})
+	require.Len(t, result, 1)
+	require.Len(t, result[0].FunctionDeclarations, 1)
+	declaration := result[0].FunctionDeclarations[0]
+	require.Equal(t, "top_level_tool", declaration.Name)
+	require.Equal(t, "top-level description", declaration.Description)
+	require.Equal(t, "string", declaration.Parameters["properties"].(map[string]any)["query"].(map[string]any)["type"])
+}
+
+func TestBuildTools_CustomSchemaPrecedenceAndEmptySchema(t *testing.T) {
+	nested := map[string]any{"type": "object", "properties": map[string]any{"nested": map[string]any{"type": "boolean"}}}
+	result := buildTools([]ClaudeTool{{
+		Type:        "custom",
+		Name:        "precedence",
+		Description: "top-level description",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"top": map[string]any{"type": "string"}}},
+		Custom:      &CustomToolSpec{Description: "nested description", InputSchema: nested},
+	}})
+	require.Equal(t, "nested description", result[0].FunctionDeclarations[0].Description)
+	require.Contains(t, result[0].FunctionDeclarations[0].Parameters["properties"].(map[string]any), "nested")
+
+	fallback := buildTools([]ClaudeTool{{
+		Type:        "custom",
+		Name:        "fallback",
+		Description: "fallback description",
+		InputSchema: map[string]any{"type": "object"},
+		Custom:      &CustomToolSpec{Description: "invalid nested"},
+	}})
+	require.Equal(t, "fallback description", fallback[0].FunctionDeclarations[0].Description)
+
+	empty := buildTools([]ClaudeTool{{Type: "custom", Name: "no_args", Description: "empty", InputSchema: map[string]any{}}})
+	require.Equal(t, map[string]any{"type": "object", "properties": map[string]any{}}, empty[0].FunctionDeclarations[0].Parameters)
+}
 func TestBuildTools_PreservesWebSearchAlongsideFunctions(t *testing.T) {
 	tools := []ClaudeTool{
 		{
