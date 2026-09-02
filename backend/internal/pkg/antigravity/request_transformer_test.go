@@ -274,7 +274,11 @@ func TestBuildTools_CustomTopLevelLiteLLMCompatibility(t *testing.T) {
 	declaration := result[0].FunctionDeclarations[0]
 	require.Equal(t, "top_level_tool", declaration.Name)
 	require.Equal(t, "top-level description", declaration.Description)
-	require.Equal(t, "string", declaration.Parameters["properties"].(map[string]any)["query"].(map[string]any)["type"])
+	properties, ok := declaration.Parameters["properties"].(map[string]any)
+	require.True(t, ok)
+	query, ok := properties["query"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "string", query["type"])
 }
 
 func TestBuildTools_CustomSchemaPrecedenceAndEmptySchema(t *testing.T) {
@@ -287,7 +291,9 @@ func TestBuildTools_CustomSchemaPrecedenceAndEmptySchema(t *testing.T) {
 		Custom:      &CustomToolSpec{Description: "nested description", InputSchema: nested},
 	}})
 	require.Equal(t, "nested description", result[0].FunctionDeclarations[0].Description)
-	require.Contains(t, result[0].FunctionDeclarations[0].Parameters["properties"].(map[string]any), "nested")
+	properties, ok := result[0].FunctionDeclarations[0].Parameters["properties"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, properties, "nested")
 
 	fallback := buildTools([]ClaudeTool{{
 		Type:        "custom",
@@ -301,6 +307,43 @@ func TestBuildTools_CustomSchemaPrecedenceAndEmptySchema(t *testing.T) {
 	empty := buildTools([]ClaudeTool{{Type: "custom", Name: "no_args", Description: "empty", InputSchema: map[string]any{}}})
 	require.Equal(t, map[string]any{"type": "object", "properties": map[string]any{}}, empty[0].FunctionDeclarations[0].Parameters)
 }
+
+func TestTransformClaudeToGeminiWithOptions_CustomWebSearchNameStaysClientFunction(t *testing.T) {
+	const payload = `{
+		"model":"gemini-3.7-flash",
+		"messages":[{"role":"user","content":[
+			{"type":"text","text":"describe this image"},
+			{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}}
+		]}],
+		"tools":[
+			{"type":"custom","name":"web_search","description":"Search through the client tool","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}},
+			{"type":"custom","name":"noop","description":"No operation","input_schema":{"type":"object"}}
+		]
+	}`
+
+	var claudeReq ClaudeRequest
+	require.NoError(t, json.Unmarshal([]byte(payload), &claudeReq))
+	body, err := TransformClaudeToGeminiWithOptions(&claudeReq, "project-1", "gemini-3.7-flash", DefaultTransformOptions())
+	require.NoError(t, err)
+
+	var req V1InternalRequest
+	require.NoError(t, json.Unmarshal(body, &req))
+	require.Equal(t, "gemini-3.7-flash", req.Model)
+	require.Equal(t, "agent", req.RequestType)
+	require.Len(t, req.Request.Contents, 1)
+	require.Len(t, req.Request.Contents[0].Parts, 2)
+	require.NotNil(t, req.Request.Contents[0].Parts[1].InlineData)
+	require.Equal(t, "image/png", req.Request.Contents[0].Parts[1].InlineData.MimeType)
+	require.Equal(t, "aW1hZ2U=", req.Request.Contents[0].Parts[1].InlineData.Data)
+	require.Len(t, req.Request.Tools, 1)
+	require.Len(t, req.Request.Tools[0].FunctionDeclarations, 2)
+	require.Equal(t, "web_search", req.Request.Tools[0].FunctionDeclarations[0].Name)
+	require.Equal(t, "noop", req.Request.Tools[0].FunctionDeclarations[1].Name)
+	require.Nil(t, req.Request.Tools[0].GoogleSearch)
+	require.NotNil(t, req.Request.ToolConfig)
+	require.Nil(t, req.Request.ToolConfig.IncludeServerSideToolInvocations)
+}
+
 func TestBuildTools_PreservesWebSearchAlongsideFunctions(t *testing.T) {
 	tools := []ClaudeTool{
 		{

@@ -700,6 +700,11 @@ func isWebSearchTool(tool ClaudeTool) bool {
 	if strings.HasPrefix(tool.Type, "web_search") || tool.Type == "google_search" {
 		return true
 	}
+	// An explicit non-built-in type (for example LiteLLM's "custom") takes
+	// precedence over a colliding tool name.
+	if tool.Type != "" {
+		return false
+	}
 
 	name := strings.TrimSpace(tool.Name)
 	switch name {
